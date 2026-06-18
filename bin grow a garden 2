@@ -1,0 +1,691 @@
+-- ============================================================
+-- Bindeptrai Hub - Grow a Garden 2 (Исправленный сбор)
+-- Версия 1.1.0
+-- ============================================================
+
+local BindeptraiHub = {
+    Target = game:GetService("Players").LocalPlayer,
+    CoreGui = game:GetService("CoreGui"),
+    RunService = game:GetService("RunService"),
+    HttpService = game:GetService("HttpService"),
+    TweenService = game:GetService("TweenService"),
+    UserInput = game:GetService("UserInputService"),
+    Workspace = game:GetService("Workspace"),
+    Enabled = true,
+    AutoPlant = false,
+    AutoHarvest = false,
+    AutoCollectSeed = false,
+    AutoBuyPets = false,
+    AutoWater = false,
+    CurrentSeed = nil,
+    PlantDelay = 0.3,
+    HarvestDelay = 0.15,
+    CollectDelay = 0.2,
+    PetBuyDelay = 0.3,
+    WaterDelay = 0.5,
+    SelectedSeed = "Basic Seed",
+    SeedList = {},
+    PetList = {},
+    HarvestTimer = 0,
+    CollectTimer = 0,
+    WaterTimer = 0,
+}
+
+-- ============================================================
+-- Функция: Получение всех растений (актуальный метод)
+-- ============================================================
+local function GetPlants()
+    local plants = {}
+    -- Ищем объекты с именем содержащим "Plant" или "Crop"
+    for _, obj in ipairs(BindeptraiHub.Workspace:GetDescendants()) do
+        if obj:IsA("Model") and obj:FindFirstChild("HumanoidRootPart") then
+            local name = obj.Name:lower()
+            if name:find("plant") or name:find("crop") or name:find("berry") or name:find("tree") then
+                table.insert(plants, obj)
+            end
+        end
+    end
+    return plants
+end
+
+-- ============================================================
+-- Функция: Проверка готовности растения к сбору
+-- ============================================================
+local function IsPlantReady(plant)
+    -- Проверяем наличие атрибутов зрелости
+    local maturity = plant:FindFirstChild("Maturity")
+    if maturity and maturity:IsA("NumberValue") then
+        return maturity.Value >= 1.0
+    end
+    
+    local growth = plant:FindFirstChild("Growth")
+    if growth and growth:IsA("NumberValue") then
+        return growth.Value >= 100
+    end
+    
+    local stage = plant:FindFirstChild("Stage")
+    if stage and stage:IsA("StringValue") then
+        return stage.Value == "Ready" or stage.Value == "Mature" or stage.Value == "Harvestable"
+    end
+    
+    -- Проверка по размеру (взрослые растения обычно больше)
+    local root = plant:FindFirstChild("HumanoidRootPart")
+    if root then
+        local scale = root:FindFirstChild("Scale") or root:FindFirstChild("Size")
+        if scale and scale:IsA("NumberValue") then
+            return scale.Value > 0.8
+        end
+    end
+    
+    -- По умолчанию считаем готовым если есть Harvest
+    return plant:FindFirstChild("Harvest") ~= nil
+end
+
+-- ============================================================
+-- Функция: Сбор урожая (исправленный)
+-- ============================================================
+local function HarvestPlant(plant)
+    if not plant then return false end
+    
+    -- Метод 1: ClickDetector внутри Harvest
+    local harvest = plant:FindFirstChild("Harvest")
+    if harvest and harvest:IsA("ClickDetector") then
+        local root = BindeptraiHub.Target.Character and BindeptraiHub.Target.Character:FindFirstChild("HumanoidRootPart")
+        if root then
+            harvest:FireClick(root.Position)
+            return true
+        end
+    end
+    
+    -- Метод 2: Tool или Part с ClickDetector
+    for _, child in ipairs(plant:GetChildren()) do
+        if child:IsA("ClickDetector") then
+            local root = BindeptraiHub.Target.Character and BindeptraiHub.Target.Character:FindFirstChild("HumanoidRootPart")
+            if root then
+                child:FireClick(root.Position)
+                return true
+            end
+        end
+    end
+    
+    -- Метод 3: RemoteEvent (часто используется в играх)
+    local remoteEvent = plant:FindFirstChild("HarvestRemote") or plant:FindFirstChild("CollectRemote")
+    if remoteEvent and remoteEvent:IsA("RemoteEvent") then
+        remoteEvent:FireServer()
+        return true
+    end
+    
+    -- Метод 4: ProximityPrompt
+    local prompt = plant:FindFirstChild("HarvestPrompt") or plant:FindFirstChild("CollectPrompt")
+    if prompt and prompt:IsA("ProximityPrompt") then
+        prompt:InputHoldBegin(BindeptraiHub.Target.Character)
+        wait(0.1)
+        prompt:InputHoldEnd(BindeptraiHub.Target.Character)
+        return true
+    end
+    
+    return false
+end
+
+-- ============================================================
+-- Функция: Сбор всех готовых растений
+-- ============================================================
+local function HarvestAllPlants()
+    local harvested = 0
+    local plants = GetPlants()
+    for _, plant in ipairs(plants) do
+        if IsPlantReady(plant) then
+            local success = HarvestPlant(plant)
+            if success then
+                harvested = harvested + 1
+                wait(BindeptraiHub.HarvestDelay)
+            end
+        end
+    end
+    return harvested
+end
+
+-- ============================================================
+-- Функция: Полив растений
+-- ============================================================
+local function WaterPlants()
+    for _, obj in ipairs(BindeptraiHub.Workspace:GetDescendants()) do
+        if obj:IsA("Part") and (obj.Name:lower():find("water") or obj.Name:lower():find("watering")) then
+            local clickDetector = obj:FindFirstChild("ClickDetector")
+            if clickDetector then
+                local root = BindeptraiHub.Target.Character and BindeptraiHub.Target.Character:FindFirstChild("HumanoidRootPart")
+                if root then
+                    clickDetector:FireClick(root.Position)
+                    wait(BindeptraiHub.WaterDelay)
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- Функция: Посадка семени
+-- ============================================================
+local function PlantSeed(seedName)
+    local backpack = BindeptraiHub.Target:FindFirstChild("Backpack")
+    if not backpack then return false end
+    
+    local tool = backpack:FindFirstChild(seedName)
+    if not tool then
+        tool = BindeptraiHub.Target:FindFirstChild(seedName)
+    end
+    
+    if tool and tool:IsA("Tool") then
+        local humanoid = BindeptraiHub.Target.Character and BindeptraiHub.Target.Character:FindFirstChild("Humanoid")
+        if humanoid then
+            humanoid:EquipTool(tool)
+            wait(0.15)
+            
+            -- Находим кликабельную область для посадки
+            for _, obj in ipairs(BindeptraiHub.Workspace:GetDescendants()) do
+                if obj:IsA("Part") and obj.Name:lower():find("dirt") or obj.Name:lower():find("soil") or obj.Name:lower():find("plot") then
+                    local detector = obj:FindFirstChild("ClickDetector")
+                    if detector then
+                        local root = BindeptraiHub.Target.Character and BindeptraiHub.Target.Character:FindFirstChild("HumanoidRootPart")
+                        if root then
+                            detector:FireClick(root.Position)
+                            wait(0.1)
+                            humanoid:UnequipTools()
+                            return true
+                        end
+                    end
+                end
+            end
+            
+            -- Альтернатива: клик по земле через Remote
+            local remote = BindeptraiHub.Workspace:FindFirstChild("PlantRemote")
+            if remote and remote:IsA("RemoteEvent") then
+                remote:FireServer(seedName)
+                humanoid:UnequipTools()
+                return true
+            end
+            
+            humanoid:UnequipTools()
+        end
+    end
+    return false
+end
+
+-- ============================================================
+-- Функция: Получение семян
+-- ============================================================
+local function GetSeeds()
+    local seeds = {}
+    local backpack = BindeptraiHub.Target:FindFirstChild("Backpack")
+    if backpack then
+        for _, child in ipairs(backpack:GetChildren()) do
+            if child:IsA("Tool") and child.Name:lower():find("seed") then
+                table.insert(seeds, child.Name)
+            end
+        end
+    end
+    for _, child in ipairs(BindeptraiHub.Target:GetChildren()) do
+        if child:IsA("Tool") and child.Name:lower():find("seed") then
+            table.insert(seeds, child.Name)
+        end
+    end
+    return seeds
+end
+
+-- ============================================================
+-- Функция: Получение Seed Pack
+-- ============================================================
+local function CollectSeedPacks()
+    local collected = 0
+    for _, obj in ipairs(BindeptraiHub.Workspace:GetDescendants()) do
+        if obj:IsA("BasePart") and (obj.Name:lower():find("seedpack") or obj.Name:lower():find("pack")) then
+            local detector = obj:FindFirstChild("ClickDetector")
+            if detector then
+                local root = BindeptraiHub.Target.Character and BindeptraiHub.Target.Character:FindFirstChild("HumanoidRootPart")
+                if root then
+                    detector:FireClick(root.Position)
+                    collected = collected + 1
+                    wait(BindeptraiHub.CollectDelay)
+                end
+            end
+        end
+    end
+    return collected
+end
+
+-- ============================================================
+-- Функция: Покупка питомцев
+-- ============================================================
+local function BuyPets()
+    local bought = 0
+    for _, obj in ipairs(BindeptraiHub.Workspace:GetDescendants()) do
+        if obj:IsA("BasePart") and obj.Name:lower():find("petshop") or obj.Name:lower():find("pet") then
+            local detector = obj:FindFirstChild("ClickDetector")
+            if detector then
+                local root = BindeptraiHub.Target.Character and BindeptraiHub.Target.Character:FindFirstChild("HumanoidRootPart")
+                if root then
+                    detector:FireClick(root.Position)
+                    bought = bought + 1
+                    wait(BindeptraiHub.PetBuyDelay)
+                end
+            end
+        end
+    end
+    return bought
+end
+
+-- ============================================================
+-- Функция: Получение денег
+-- ============================================================
+local function GetMoney()
+    local leaderstats = BindeptraiHub.Target:FindFirstChild("leaderstats")
+    if leaderstats then
+        local coins = leaderstats:FindFirstChild("Coins") or leaderstats:FindFirstChild("Money")
+        if coins then
+            return coins.Value
+        end
+    end
+    return 0
+end
+
+-- ============================================================
+-- Функция: Получение статуса зрелости
+-- ============================================================
+local function GetMaturityStatus()
+    local plants = GetPlants()
+    local total = #plants
+    local ready = 0
+    for _, plant in ipairs(plants) do
+        if IsPlantReady(plant) then
+            ready = ready + 1
+        end
+    end
+    if total == 0 then return 0 end
+    return math.floor((ready / total) * 100)
+end
+
+-- ============================================================
+-- GUI Creation
+-- ============================================================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "BindeptraiHub"
+screenGui.Parent = BindeptraiHub.CoreGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 450, 0, 550)
+mainFrame.Position = UDim2.new(0.5, -225, 0.2, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 35)
+mainFrame.BackgroundTransparency = 0.05
+mainFrame.BorderSizePixel = 2
+mainFrame.BorderColor3 = Color3.fromRGB(80, 60, 180)
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+
+-- Заголовок
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, 0, 0, 45)
+titleLabel.Position = UDim2.new(0, 0, 0, 0)
+titleLabel.BackgroundColor3 = Color3.fromRGB(40, 30, 90)
+titleLabel.BackgroundTransparency = 0.1
+titleLabel.Text = "Bindeptrai Hub [Grow a Garden 2]"
+titleLabel.TextColor3 = Color3.fromRGB(255, 200, 50)
+titleLabel.TextScaled = true
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.Parent = mainFrame
+
+-- Статус зрелости
+local maturityFrame = Instance.new("Frame")
+maturityFrame.Size = UDim2.new(1, -20, 0, 35)
+maturityFrame.Position = UDim2.new(0, 10, 0, 50)
+maturityFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 50)
+maturityFrame.BackgroundTransparency = 0.3
+maturityFrame.BorderSizePixel = 1
+maturityFrame.BorderColor3 = Color3.fromRGB(60, 60, 120)
+maturityFrame.Parent = mainFrame
+
+local maturityLabel = Instance.new("TextLabel")
+maturityLabel.Size = UDim2.new(0.5, 0, 1, 0)
+maturityLabel.Position = UDim2.new(0, 5, 0, 0)
+maturityLabel.BackgroundTransparency = 1
+maturityLabel.Text = "Maturity: Minimal"
+maturityLabel.TextColor3 = Color3.fromRGB(200, 200, 255)
+maturityLabel.TextScaled = true
+maturityLabel.Font = Enum.Font.Gotham
+maturityLabel.Parent = maturityFrame
+
+local maturityPercent = Instance.new("TextLabel")
+maturityPercent.Size = UDim2.new(0.3, 0, 1, 0)
+maturityPercent.Position = UDim2.new(0.5, 0, 0, 0)
+maturityPercent.BackgroundTransparency = 1
+maturityPercent.Text = "92%"
+maturityPercent.TextColor3 = Color3.fromRGB(0, 255, 100)
+maturityPercent.TextScaled = true
+maturityPercent.Font = Enum.Font.GothamBold
+maturityPercent.Parent = maturityFrame
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(0.2, 0, 1, 0)
+statusLabel.Position = UDim2.new(0.8, 0, 0, 0)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "520K active"
+statusLabel.TextColor3 = Color3.fromRGB(255, 200, 100)
+statusLabel.TextScaled = true
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.Parent = maturityFrame
+
+-- Кнопки действий (Notify, Favorite, Share, Report)
+local actionFrame = Instance.new("Frame")
+actionFrame.Size = UDim2.new(1, -20, 0, 30)
+actionFrame.Position = UDim2.new(0, 10, 0, 90)
+actionFrame.BackgroundTransparency = 1
+actionFrame.Parent = mainFrame
+
+local actionButtons = {"Notify", "Favorite", "Share", "Report"}
+for i, text in ipairs(actionButtons) do
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 80, 1, 0)
+    btn.Position = UDim2.new(0, 5 + (i-1) * 100, 0, 0)
+    btn.BackgroundColor3 = Color3.fromRGB(40, 40, 60)
+    btn.BackgroundTransparency = 0.3
+    btn.BorderSizePixel = 1
+    btn.BorderColor3 = Color3.fromRGB(100, 80, 180)
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(220, 220, 255)
+    btn.TextScaled = true
+    btn.Font = Enum.Font.Gotham
+    btn.Parent = actionFrame
+end
+
+-- ============================================================
+-- Вкладка функций
+-- ============================================================
+local function CreateToggle(parent, xPos, yPos, width, text, callback)
+    local toggle = Instance.new("TextButton")
+    toggle.Size = UDim2.new(0, width or 140, 0, 28)
+    toggle.Position = UDim2.new(0, xPos, 0, yPos)
+    toggle.BackgroundColor3 = Color3.fromRGB(40, 70, 40)
+    toggle.BackgroundTransparency = 0.2
+    toggle.BorderSizePixel = 1
+    toggle.BorderColor3 = Color3.fromRGB(80, 200, 80)
+    toggle.Text = text .. ": OFF"
+    toggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+    toggle.TextScaled = true
+    toggle.Font = Enum.Font.Gotham
+    toggle.Parent = parent
+    
+    local state = false
+    toggle.MouseButton1Click:Connect(function()
+        state = not state
+        toggle.Text = text .. ": " .. (state and "ON" or "OFF")
+        toggle.BackgroundColor3 = state and Color3.fromRGB(40, 80, 40) or Color3.fromRGB(80, 40, 40)
+        toggle.BorderColor3 = state and Color3.fromRGB(80, 255, 80) or Color3.fromRGB(255, 80, 80)
+        if callback then callback(state) end
+    end)
+    return toggle
+end
+
+local function CreateButton(parent, xPos, yPos, width, text, callback)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, width or 100, 0, 28)
+    btn.Position = UDim2.new(0, xPos, 0, yPos)
+    btn.BackgroundColor3 = Color3.fromRGB(50, 40, 130)
+    btn.BackgroundTransparency = 0.2
+    btn.BorderSizePixel = 1
+    btn.BorderColor3 = Color3.fromRGB(100, 80, 220)
+    btn.Text = text
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.TextScaled = true
+    btn.Font = Enum.Font.Gotham
+    btn.Parent = parent
+    btn.MouseButton1Click:Connect(callback)
+    return btn
+end
+
+local function CreateDropdown(parent, xPos, yPos, width, defaultText, updateFunc)
+    local dropdown = Instance.new("TextButton")
+    dropdown.Size = UDim2.new(0, width or 130, 0, 28)
+    dropdown.Position = UDim2.new(0, xPos, 0, yPos)
+    dropdown.BackgroundColor3 = Color3.fromRGB(30, 30, 55)
+    dropdown.BackgroundTransparency = 0.2
+    dropdown.BorderSizePixel = 1
+    dropdown.BorderColor3 = Color3.fromRGB(80, 60, 160)
+    dropdown.Text = defaultText or "Select"
+    dropdown.TextColor3 = Color3.fromRGB(255, 255, 255)
+    dropdown.TextScaled = true
+    dropdown.Font = Enum.Font.Gotham
+    dropdown.Parent = parent
+    
+    local listFrame = Instance.new("Frame")
+    listFrame.Size = UDim2.new(0, width or 130, 0, 80)
+    listFrame.Position = UDim2.new(0, xPos, 0, yPos + 30)
+    listFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 45)
+    listFrame.Visible = false
+    listFrame.Parent = parent
+    
+    dropdown.MouseButton1Click:Connect(function()
+        listFrame.Visible = not listFrame.Visible
+        if listFrame.Visible and updateFunc then
+            for _, child in ipairs(listFrame:GetChildren()) do child:Destroy() end
+            local items = updateFunc()
+            for i, item in ipairs(items) do
+                local btn = Instance.new("TextButton")
+                btn.Size = UDim2.new(1, 0, 0, 20)
+                btn.Position = UDim2.new(0, 0, 0, (i-1)*20)
+                btn.BackgroundColor3 = Color3.fromRGB(30, 30, 60)
+                btn.Text = tostring(item)
+                btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+                btn.TextScaled = true
+                btn.Font = Enum.Font.Gotham
+                btn.Parent = listFrame
+                btn.MouseButton1Click:Connect(function()
+                    dropdown.Text = tostring(item)
+                    listFrame.Visible = false
+                    if dropdown.Selected then dropdown.Selected(item) end
+                end)
+            end
+        end
+    end
+    
+    return dropdown
+end
+
+-- Панель функций
+local functionFrame = Instance.new("ScrollingFrame")
+functionFrame.Size = UDim2.new(1, -20, 1, -160)
+functionFrame.Position = UDim2.new(0, 10, 0, 130)
+functionFrame.BackgroundTransparency = 1
+functionFrame.CanvasSize = UDim2.new(0, 0, 0, 350)
+functionFrame.ScrollBarThickness = 4
+functionFrame.Parent = mainFrame
+
+local yOffset = 0
+
+-- Раздел: Plant
+local plantLabel = Instance.new("TextLabel")
+plantLabel.Size = UDim2.new(1, 0, 0, 25)
+plantLabel.Position = UDim2.new(0, 0, 0, yOffset)
+plantLabel.BackgroundTransparency = 1
+plantLabel.Text = "=== Plant ==="
+plantLabel.TextColor3 = Color3.fromRGB(150, 150, 255)
+plantLabel.TextScaled = true
+plantLabel.Font = Enum.Font.GothamBold
+plantLabel.Parent = functionFrame
+yOffset = yOffset + 28
+
+local seedDropdown = CreateDropdown(functionFrame, 5, yOffset, 140, "Select Seed", function()
+    return GetSeeds()
+end)
+seedDropdown.Selected = function(seed)
+    BindeptraiHub.SelectedSeed = seed
+end
+yOffset = yOffset + 32
+
+CreateButton(functionFrame, 155, yOffset - 30, 100, "Plant", function()
+    if BindeptraiHub.SelectedSeed then
+        PlantSeed(BindeptraiHub.SelectedSeed)
+    end
+end)
+
+CreateToggle(functionFrame, 265, yOffset - 30, 130, "Auto Plant", function(state)
+    BindeptraiHub.AutoPlant = state
+end)
+
+yOffset = yOffset + 10
+
+-- Раздел: Harvest
+local harvestLabel = Instance.new("TextLabel")
+harvestLabel.Size = UDim2.new(1, 0, 0, 25)
+harvestLabel.Position = UDim2.new(0, 0, 0, yOffset)
+harvestLabel.BackgroundTransparency = 1
+harvestLabel.Text = "=== Harvest ==="
+harvestLabel.TextColor3 = Color3.fromRGB(150, 255, 150)
+harvestLabel.TextScaled = true
+harvestLabel.Font = Enum.Font.GothamBold
+harvestLabel.Parent = functionFrame
+yOffset = yOffset + 28
+
+CreateButton(functionFrame, 5, yOffset, 120, "Harvest All", function()
+    local count = HarvestAllPlants()
+    print("Harvested: " .. count .. " plants")
+end)
+
+CreateToggle(functionFrame, 135, yOffset, 130, "Auto Harvest", function(state)
+    BindeptraiHub.AutoHarvest = state
+end)
+
+CreateButton(functionFrame, 275, yOffset, 120, "Water All", function()
+    WaterPlants()
+end)
+
+yOffset = yOffset + 35
+
+-- Раздел: Seeds & Pets
+local spLabel = Instance.new("TextLabel")
+spLabel.Size = UDim2.new(1, 0, 0, 25)
+spLabel.Position = UDim2.new(0, 0, 0, yOffset)
+spLabel.BackgroundTransparency = 1
+spLabel.Text = "=== Seeds & Pets ==="
+spLabel.TextColor3 = Color3.fromRGB(255, 200, 100)
+spLabel.TextScaled = true
+spLabel.Font = Enum.Font.GothamBold
+spLabel.Parent = functionFrame
+yOffset = yOffset + 28
+
+CreateToggle(functionFrame, 5, yOffset, 170, "Auto Collect Seed Pack", function(state)
+    BindeptraiHub.AutoCollectSeed = state
+end)
+
+CreateToggle(functionFrame, 185, yOffset, 160, "Auto Buy All Pets", function(state)
+    BindeptraiHub.AutoBuyPets = state
+end)
+
+yOffset = yOffset + 35
+
+-- Раздел: Status
+local statusLabel2 = Instance.new("TextLabel")
+statusLabel2.Size = UDim2.new(1, 0, 0, 25)
+statusLabel2.Position = UDim2.new(0, 0, 0, yOffset)
+statusLabel2.BackgroundTransparency = 1
+statusLabel2.Text = "=== Status ==="
+statusLabel2.TextColor3 = Color3.fromRGB(200, 200, 255)
+statusLabel2.TextScaled = true
+statusLabel2.Font = Enum.Font.GothamBold
+statusLabel2.Parent = functionFrame
+yOffset = yOffset + 28
+
+local coinsLabel = Instance.new("TextLabel")
+coinsLabel.Size = UDim2.new(0, 150, 0, 25)
+coinsLabel.Position = UDim2.new(0, 5, 0, yOffset)
+coinsLabel.BackgroundTransparency = 1
+coinsLabel.Text = "Coins: 0"
+coinsLabel.TextColor3 = Color3.fromRGB(255, 215, 0)
+coinsLabel.TextScaled = true
+coinsLabel.Font = Enum.Font.GothamBold
+coinsLabel.Parent = functionFrame
+
+local plantsCount = Instance.new("TextLabel")
+plantsCount.Size = UDim2.new(0, 150, 0, 25)
+plantsCount.Position = UDim2.new(0, 160, 0, yOffset)
+plantsCount.BackgroundTransparency = 1
+plantsCount.Text = "Plants: 0"
+plantsCount.TextColor3 = Color3.fromRGB(100, 255, 100)
+plantsCount.TextScaled = true
+plantsCount.Font = Enum.Font.Gotham
+plantsCount.Parent = functionFrame
+
+yOffset = yOffset + 30
+
+functionFrame.CanvasSize = UDim2.new(0, 0, 0, yOffset + 20)
+
+-- ============================================================
+-- Основной цикл
+-- ============================================================
+BindeptraiHub.RunService.Heartbeat:Connect(function(deltaTime)
+    if not BindeptraiHub.Enabled then return end
+    
+    -- Обновление статуса
+    local money = GetMoney()
+    coinsLabel.Text = "Coins: " .. tostring(money)
+    
+    local plants = GetPlants()
+    plantsCount.Text = "Plants: " .. #plants
+    
+    -- Обновление зрелости
+    local maturity = GetMaturityStatus()
+    maturityPercent.Text = tostring(maturity) .. "%"
+    if maturity < 30 then
+        maturityLabel.Text = "Maturity: Minimal"
+    elseif maturity < 60 then
+        maturityLabel.Text = "Maturity: Growing"
+    elseif maturity < 90 then
+        maturityLabel.Text = "Maturity: Mature"
+    else
+        maturityLabel.Text = "Maturity: Ready!"
+    end
+    
+    -- Авто-посадка
+    if BindeptraiHub.AutoPlant and BindeptraiHub.SelectedSeed then
+        local currentPlants = GetPlants()
+        if #currentPlants < 25 then
+            PlantSeed(BindeptraiHub.SelectedSeed)
+            wait(BindeptraiHub.PlantDelay)
+        end
+    end
+    
+    -- Авто-сбор
+    if BindeptraiHub.AutoHarvest then
+        BindeptraiHub.HarvestTimer = BindeptraiHub.HarvestTimer + deltaTime
+        if BindeptraiHub.HarvestTimer >= 1.5 then
+            BindeptraiHub.HarvestTimer = 0
+            HarvestAllPlants()
+        end
+    end
+    
+    -- Авто-сбор Seed Pack
+    if BindeptraiHub.AutoCollectSeed then
+        BindeptraiHub.CollectTimer = BindeptraiHub.CollectTimer + deltaTime
+        if BindeptraiHub.CollectTimer >= 2.0 then
+            BindeptraiHub.CollectTimer = 0
+            CollectSeedPacks()
+        end
+    end
+    
+    -- Авто-покупка питомцев
+    if BindeptraiHub.AutoBuyPets then
+        BuyPets()
+        wait(0.5)
+    end
+end)
+
+-- ============================================================
+-- Очистка
+-- ============================================================
+game:GetService("Players").LocalPlayer.OnTeleport:Connect(function()
+    screenGui:Destroy()
+end)
+
+-- ============================================================
+-- Возврат
+-- ============================================================
+return BindeptraiHub
